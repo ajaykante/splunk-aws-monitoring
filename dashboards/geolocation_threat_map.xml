@@ -1,0 +1,188 @@
+<dashboard version="1.1" theme="dark">
+  <label>Geolocation Threat Map — AWS Security</label>
+  <description>Real-time visualization of inbound requests and threats by source geography. Powered by CloudTrail and VPC Flow Log data enriched with geo-IP lookups.</description>
+
+  <row>
+    <panel>
+      <title>Source Country — Request Volume (Last 24h)</title>
+      <map>
+        <search>
+          <query>
+            index=aws_cloudtrail OR index=aws_vpc_flow
+            | iplocation sourceIPAddress
+            | where isnotnull(Country)
+            | stats count as request_count by Country
+            | geom geo_countries featureIdField=Country
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="mapping.choroplethLayer.colorMode">sequential</option>
+        <option name="mapping.choroplethLayer.maximumColor">0xDC3545</option>
+        <option name="mapping.choroplethLayer.minimumColor">0x17A2B8</option>
+        <option name="mapping.choroplethLayer.neutralPoint">0</option>
+        <option name="mapping.map.zoom">2</option>
+        <option name="mapping.type">choropleth</option>
+        <option name="drilldown">all</option>
+      </map>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Top Source Countries by Request Volume</title>
+      <chart>
+        <search>
+          <query>
+            index=aws_cloudtrail OR index=aws_vpc_flow
+            | iplocation sourceIPAddress
+            | where isnotnull(Country) AND Country!="United States"
+            | stats count as requests by Country
+            | sort -requests
+            | head 15
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+        <option name="charting.drilldown">all</option>
+        <option name="charting.chart.showDataLabels">all</option>
+        <option name="charting.axisTitleX.visibility">collapsed</option>
+        <option name="charting.color.seriesColors">[0x00B4E0]</option>
+      </chart>
+    </panel>
+
+    <panel>
+      <title>Suspicious Foreign IPs — High Frequency (Last 1h)</title>
+      <table>
+        <search>
+          <query>
+            index=aws_cloudtrail OR index=aws_vpc_flow
+            | iplocation sourceIPAddress
+            | where isnotnull(Country) AND Country!="United States"
+            | stats count as requests,
+                    dc(eventName) as unique_actions,
+                    values(eventName) as actions,
+                    values(userIdentity.arn) as identities
+              by sourceIPAddress, Country, City
+            | where requests > 10
+            | eval threat_score = case(
+                requests > 100, "HIGH",
+                requests > 50,  "MEDIUM",
+                1=1,             "LOW"
+              )
+            | sort -requests
+            | head 20
+            | table sourceIPAddress, Country, City, requests, unique_actions, threat_score, actions
+          </query>
+          <earliest>-1h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">row</option>
+        <option name="refresh.display">progressbar</option>
+        <format type="color" field="threat_score">
+          <colorPalette type="map">{"HIGH": "#DC3545", "MEDIUM": "#FFC107", "LOW": "#28A745"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Console Logins by Country — Failed vs Successful</title>
+      <chart>
+        <search>
+          <query>
+            index=aws_cloudtrail eventName=ConsoleLogin
+            | iplocation sourceIPAddress
+            | eval login_status = if(responseElements.ConsoleLogin="Success", "Success", "Failed")
+            | where isnotnull(Country) AND Country!="United States"
+            | stats count by Country, login_status
+            | sort -count
+            | head 20
+          </query>
+          <earliest>-7d@d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">column</option>
+        <option name="charting.chart.stackMode">stacked</option>
+        <option name="charting.drilldown">all</option>
+        <option name="charting.color.seriesColors">[0x28A745, 0xDC3545]</option>
+      </chart>
+    </panel>
+
+    <panel>
+      <title>API Calls from Non-US IPs — By Service</title>
+      <chart>
+        <search>
+          <query>
+            index=aws_cloudtrail
+            | iplocation sourceIPAddress
+            | where isnotnull(Country) AND Country!="United States"
+            | rex field=eventSource "(?<aws_service>[^\.]+)\.amazonaws"
+            | stats count by aws_service
+            | sort -count
+            | head 10
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">pie</option>
+        <option name="charting.drilldown">all</option>
+      </chart>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Blocked IPs — GuardDuty + Known Malicious (Last 7d)</title>
+      <table>
+        <search>
+          <query>
+            index=aws_guardduty
+            | iplocation service.action.networkConnectionAction.remoteIpDetails.ipAddressV4
+            | eval src_ip = service.action.networkConnectionAction.remoteIpDetails.ipAddressV4
+            | eval threat_type = type
+            | eval severity_label = case(severity>=9,"CRITICAL", severity>=7,"HIGH", severity>=4,"MEDIUM", 1=1,"LOW")
+            | stats count as findings,
+                    values(threat_type) as threat_types,
+                    max(severity) as max_severity
+              by src_ip, Country, City, severity_label
+            | sort -max_severity
+            | head 25
+            | table src_ip, Country, City, severity_label, findings, threat_types
+          </query>
+          <earliest>-7d@d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">row</option>
+        <format type="color" field="severity_label">
+          <colorPalette type="map">{"CRITICAL": "#DC3545", "HIGH": "#FD7E14", "MEDIUM": "#FFC107", "LOW": "#17A2B8"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Geo Request Trend — Top 5 Foreign Countries (Last 7d)</title>
+      <chart>
+        <search>
+          <query>
+            index=aws_cloudtrail
+            | iplocation sourceIPAddress
+            | where isnotnull(Country) AND Country!="United States"
+            | timechart span=1d count by Country limit=5
+          </query>
+          <earliest>-7d@d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">line</option>
+        <option name="charting.chart.nullValueMode">connect</option>
+        <option name="charting.legend.placement">bottom</option>
+        <option name="charting.drilldown">all</option>
+      </chart>
+    </panel>
+  </row>
+
+</dashboard>

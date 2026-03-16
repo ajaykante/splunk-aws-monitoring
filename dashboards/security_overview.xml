@@ -1,0 +1,248 @@
+<dashboard version="1.1" theme="dark">
+  <label>Security Overview — AWS Multi-Account</label>
+  <description>Central security posture dashboard. Real-time visibility across all AWS accounts into authentication, IAM activity, data exposure, and threat intelligence.</description>
+
+  <!-- ── Single value KPIs ──────────────────────────────────────────────── -->
+  <row>
+    <panel>
+      <title>Failed Logins (Last 24h)</title>
+      <single>
+        <search>
+          <query>
+            index=aws_cloudtrail eventName=ConsoleLogin errorMessage="Failed authentication"
+            | stats count
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x28A745","0xFFC107","0xDC3545"]</option>
+        <option name="rangeValues">[10,50]</option>
+        <option name="useColors">1</option>
+        <option name="drilldown">all</option>
+      </single>
+    </panel>
+    <panel>
+      <title>Root Account Events (Last 24h)</title>
+      <single>
+        <search>
+          <query>
+            index=aws_cloudtrail userIdentity.type=Root
+            | stats count
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x28A745","0xDC3545"]</option>
+        <option name="rangeValues">[0]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>GuardDuty High/Critical (Last 7d)</title>
+      <single>
+        <search>
+          <query>
+            index=aws_guardduty severity>=7
+            | stats count
+          </query>
+          <earliest>-7d@d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x28A745","0xFFC107","0xDC3545"]</option>
+        <option name="rangeValues">[0,5]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>ClamAV Detections (Last 7d)</title>
+      <single>
+        <search>
+          <query>
+            index=clamav status=FOUND
+            | stats count
+          </query>
+          <earliest>-7d@d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x28A745","0xDC3545"]</option>
+        <option name="rangeValues">[0]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>S3 Public Exposure Events (Last 7d)</title>
+      <single>
+        <search>
+          <query>
+            index=aws_cloudtrail eventSource=s3.amazonaws.com
+              (eventName=PutBucketAcl OR eventName=PutBucketPolicy)
+            | where like(requestParameters, "%public%") OR like(requestParameters, "%AllUsers%")
+            | stats count
+          </query>
+          <earliest>-7d@d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x28A745","0xDC3545"]</option>
+        <option name="rangeValues">[0]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+  </row>
+
+  <!-- ── Authentication trends ──────────────────────────────────────────── -->
+  <row>
+    <panel>
+      <title>Console Login Attempts — Success vs Failed (Last 7d)</title>
+      <chart>
+        <search>
+          <query>
+            index=aws_cloudtrail eventName=ConsoleLogin
+            | eval status = if(responseElements.ConsoleLogin="Success","Success","Failed")
+            | timechart span=6h count by status
+          </query>
+          <earliest>-7d@d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">column</option>
+        <option name="charting.chart.stackMode">stacked</option>
+        <option name="charting.color.seriesColors">[0x28A745,0xDC3545]</option>
+        <option name="charting.legend.placement">bottom</option>
+      </chart>
+    </panel>
+
+    <panel>
+      <title>Top Users — Failed Login Attempts (Last 24h)</title>
+      <table>
+        <search>
+          <query>
+            index=aws_cloudtrail eventName=ConsoleLogin errorMessage="Failed authentication"
+            | iplocation sourceIPAddress
+            | stats count as failures,
+                    dc(sourceIPAddress) as source_ips,
+                    values(Country) as countries
+              by userIdentity.arn
+            | sort -failures
+            | head 10
+            | rename userIdentity.arn as user
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">row</option>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ── IAM Changes ────────────────────────────────────────────────────── -->
+  <row>
+    <panel>
+      <title>IAM Changes — Last 24h</title>
+      <table>
+        <search>
+          <query>
+            index=aws_cloudtrail eventSource=iam.amazonaws.com
+            | where eventName IN (
+                "CreateUser","DeleteUser","AttachUserPolicy","DetachUserPolicy",
+                "CreateRole","DeleteRole","AttachRolePolicy","DetachRolePolicy",
+                "CreateAccessKey","DeleteAccessKey","UpdateLoginProfile",
+                "CreatePolicy","DeletePolicy"
+              )
+            | eval actor = coalesce(userIdentity.arn, userIdentity.userName, "unknown")
+            | table _time, eventName, actor, requestParameters.userName,
+                    requestParameters.roleName, awsRegion, sourceIPAddress
+            | sort -_time
+            | head 25
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">row</option>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ── GuardDuty findings ─────────────────────────────────────────────── -->
+  <row>
+    <panel>
+      <title>GuardDuty Findings by Severity — Last 30d</title>
+      <chart>
+        <search>
+          <query>
+            index=aws_guardduty
+            | eval severity_band = case(
+                severity>=9, "Critical",
+                severity>=7, "High",
+                severity>=4, "Medium",
+                1=1,         "Low"
+              )
+            | timechart span=1d count by severity_band
+          </query>
+          <earliest>-30d@d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">area</option>
+        <option name="charting.chart.stackMode">stacked</option>
+        <option name="charting.color.seriesColors">[0xDC3545,0xFD7E14,0xFFC107,0x17A2B8]</option>
+        <option name="charting.legend.placement">bottom</option>
+      </chart>
+    </panel>
+
+    <panel>
+      <title>Top GuardDuty Finding Types</title>
+      <table>
+        <search>
+          <query>
+            index=aws_guardduty severity>=4
+            | stats count, max(severity) as max_severity by type, region
+            | sort -max_severity
+            | head 15
+            | eval severity_label = case(
+                max_severity>=9,"CRITICAL",
+                max_severity>=7,"HIGH",
+                max_severity>=4,"MEDIUM",
+                1=1,"LOW"
+              )
+            | table type, region, count, severity_label
+          </query>
+          <earliest>-30d@d</earliest>
+          <latest>now</latest>
+        </search>
+        <format type="color" field="severity_label">
+          <colorPalette type="map">{"CRITICAL": "#DC3545", "HIGH": "#FD7E14", "MEDIUM": "#FFC107", "LOW": "#17A2B8"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ── CloudTrail health ──────────────────────────────────────────────── -->
+  <row>
+    <panel>
+      <title>CloudTrail Log Volume by Account (Last 24h)</title>
+      <chart>
+        <search>
+          <query>
+            index=aws_cloudtrail
+            | lookup aws_accounts.csv account_id as recipientAccountId OUTPUT account_name
+            | timechart span=1h count by account_name limit=10
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">area</option>
+        <option name="charting.chart.stackMode">stacked</option>
+        <option name="charting.legend.placement">bottom</option>
+      </chart>
+    </panel>
+  </row>
+
+</dashboard>
